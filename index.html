@@ -10,7 +10,9 @@
     <title>GO-Positif - Gonoharjo Posyandu ILP Aktif</title>
     <!-- Favicon Logo Tab Browser -->
     <link rel="icon" type="image/png" href="https://lh3.googleusercontent.com/d/1r5Z3o71WH4mpF5qn1Dfeav_V7qNnYldv">
+    
     <meta name="google-site-verification" content="WVoZj9em7ndefkZ3E5eveeaL0rqfY1L3s3ApnpDiyss" />
+
 <!-- 1. Letakkan Skrip Pengamanan di Bagian Sini (Head) -->
     <script>
         // Mencegah Klik Kanan
@@ -392,7 +394,7 @@ body.mode-lansia .sch-meta,body.mode-lansia .evt-card p,body.mode-lansia .edu-ca
 </style>
 <style id="v11-layout">
 /* ===== V11: LAYOUT FLUID, HEADER ADAPTIF, FOOTER RINGKAS, PERFORMA ===== */
-:root{--gp-max:1600px;--gp-gutter:clamp(1rem,2.4vw,2.5rem)}
+:root{--gp-max:1920px;--gp-gutter:clamp(1rem,2.4vw,2.5rem)}
 
 /* Satu lebar konten yang sama untuk header, isi halaman, dan footer.
    Padding sudah termasuk di dalam max-width, sehingga isi tidak lagi menyempit. */
@@ -2524,7 +2526,7 @@ window.GPData = window.GPData || (function () {
         function kirimSemua() { if (pKirim) return pKirim; pKirim = kirimProses().then(r => { pKirim = null; return r; }, e => { pKirim = null; throw e; }); return pKirim; }
         async function kirimProses() {
             if (!aktif || !siap() || sedang) return;
-            sedang = true; gambar();
+            sedang = true; gambar(); let sudahTarik = false;
             try {
                 segera();
                 for (let guard = 0; guard < 500 && out.length; guard++) {
@@ -2532,18 +2534,23 @@ window.GPData = window.GPData || (function () {
                     for (const o of out) { const b = (o.v ? o.v.length : 0) + 120; if (batch.length && (batch.length >= C.batchOp || byte + b > C.batchByte)) break; batch.push(o); byte += b; }
                     batch.forEach(o => { inflight[o.o] = 1; });
                     let r;
-                    try { r = await panggil('push', {ops: batch.map(o => ({opId: o.o, kunci: o.k, aksi: o.a, id: o.a === 'doc' ? undefined : o.i, baseRev: o.b || 0, nilai: o.v ? JSON.parse(o.v) : null}))}); }
+                    const badan = {ops: batch.map(o => ({opId: o.o, kunci: o.k, aksi: o.a, id: o.a === 'doc' ? undefined : o.i, baseRev: o.b || 0, nilai: o.v ? JSON.parse(o.v) : null}))};
+                    if (batch.length === out.length) { const sg = cekSaring(); badan.tarik = {since, limit: LIMIT_TARIK, saring: sg}; }   // kiriman terakhir: minta data terbaru sekaligus (hemat satu permintaan)
+                    try { r = await panggil('push', badan); }
                     catch (e) { batch.forEach(o => { delete inflight[o.o]; }); if (e.jaringan) gagalJaringan(); else galat = 'Galat tak terduga'; return; }
                     batch.forEach(o => { delete inflight[o.o]; });
                     if (!r.ok) { if (authGagal(r)) return; galat = r.pesan || 'Server menolak permintaan'; backoff = Math.min(300000, (backoff || 5000) * 2); timerK = setTimeout(() => { timerK = null; kirimSemua(); }, backoff); return; }
                     hasilPush(batch, r.hasil || []); berhasil();
+                    const rt = r.tarik;
+                    if (rt && rt.ok) { gabung(rt.ubah || []); if (rt.rev > since) { since = rt.rev; mSet('since', since); } sudahTarik = !rt.lagi; } else sudahTarik = false;
                 }
                 if (logq.length) {
                     const n = logq.length;
                     try { const r = await panggil('log', {entri: logq.slice(0, 50)}); if (r.ok) { logq = logq.slice(Math.min(n, 50)); mSet('logq', logq); } else if (authGagal(r)) return; } catch (e) { if (e.jaringan) gagalJaringan(); }
                 }
             } finally { sedang = false; gambar(); }
-            if (aktif && siap() && !offline) { try { await tarik(); } catch (e) {} }
+            if (aktif && siap() && !offline) { if (!sudahTarik) { try { await tarik(); } catch (e) {} } return true; }
+            return false;
         }
 
         function hasilPush(batch, hasil) {
@@ -2576,20 +2583,30 @@ window.GPData = window.GPData || (function () {
             if (C.jendelaHari > 0) s.tglMin = new Date(Date.now() - C.jendelaHari * 86400000).toISOString().slice(0, 10);
             return Object.keys(s).length ? s : undefined;
         }
+        const LIMIT_TARIK = 1000, TERAPKAN_PER = 2000;
+        function cekSaring() {   // saring berubah -> mulai tarik dari awal
+            const sg = buatSaring(), sgs = JSON.stringify(C.saring || {}) + '|' + (C.jendelaHari || 0);
+            if (sgs !== ssig) { since = 0; ssig = sgs; mSet('ssig', ssig); mSet('since', 0); }
+            return sg;
+        }
         let pTarik = null;
         function tarik() { if (pTarik) return pTarik; pTarik = tarikProses().then(r => { pTarik = null; return r; }, e => { pTarik = null; throw e; }); return pTarik; }
         async function tarikProses() {
             if (!aktif || !siap()) return;
-            const sg = buatSaring(), sgs = JSON.stringify(C.saring || {}) + '|' + (C.jendelaHari || 0);
-            if (sgs !== ssig) { since = 0; ssig = sgs; mSet('ssig', ssig); mSet('since', 0); }
+            const sg = cekSaring();
+            // Halaman dikumpulkan dulu lalu diterapkan sekaligus (menulis ulang penyimpanan perangkat per halaman itu lambat);
+            // 'since' baru maju setelah halaman benar-benar diterapkan.
+            let kursor = since, kumpul = [];
+            const terapkan = () => { if (!kumpul.length && kursor === since) return; gabung(kumpul); kumpul = []; if (kursor > since) { since = kursor; mSet('since', since); } };
             for (let guard = 0; guard < 400; guard++) {
                 let r;
-                try { r = await panggil('pull', {since, limit: 500, saring: sg}); } catch (e) { if (e.jaringan) gagalJaringan(); gambar(); return; }
-                if (!r.ok) { if (!authGagal(r)) galat = r.pesan || 'Gagal menarik data'; gambar(); return; }
-                gabung(r.ubah || []); since = r.rev; mSet('since', since); berhasil();
+                try { r = await panggil('pull', {since: kursor, limit: LIMIT_TARIK, saring: sg}); } catch (e) { terapkan(); if (e.jaringan) gagalJaringan(); gambar(); return; }
+                if (!r.ok) { terapkan(); if (!authGagal(r)) galat = r.pesan || 'Gagal menarik data'; gambar(); return; }
+                (r.ubah || []).forEach(u => kumpul.push(u)); kursor = r.rev; berhasil();
+                if (!r.lagi || kumpul.length >= TERAPKAN_PER) terapkan();
                 if (!r.lagi) break;
             }
-            gambar();
+            terapkan(); gambar();
         }
         function gabung(ubah) {
             const per = {}; ubah.forEach(u => { const key = u.dok ? u.k : u.k; if (JENIS[key] && (C.baca.length === 0 || C.baca.indexOf(key) >= 0)) (per[key] = per[key] || []).push(u); });
@@ -2632,7 +2649,7 @@ window.GPData = window.GPData || (function () {
         // ---------- kontrol ----------
         async function sekarang() {
             if (!aktif || !siap()) { gambar(); return status(); }
-            offline = false; galat = ''; segera(); await kirimSemua(); if (!out.length) { try { await tarik(); } catch (e) {} } gambar(); return status();
+            offline = false; galat = ''; segera(); const sudah = await kirimSemua(); if (!out.length && !sudah && !offline) { try { await tarik(); } catch (e) {} } gambar(); return status();
         }
         function mulaiPeriodik() {
             if (timerP || typeof document === 'undefined') return;
@@ -2659,8 +2676,9 @@ window.GPData = window.GPData || (function () {
         }
         function masuk(token, info, kedaluwarsa) { auth = {token, info: info || null, kedaluwarsa: kedaluwarsa || 0}; mSet('auth', auth); galat = ''; gambar(); if (aktif) sekarang(); }
         function keluar() { auth = null; mSet('auth', null); mSet('since', 0); since = 0; gambar(); }
-        async function login(aksi, body) {
+        async function login(aksi, body, sebelum) {
             const r = await panggil(aksi, body);
+            if (r && r.ok && r.token && typeof sebelum === 'function') { try { sebelum(r); } catch (e) {} }   // mis. pasang saring posyandu SEBELUM unduhan pertama
             if (r && r.ok && r.token) masuk(r.token, r.akun || {kk: r.kk}, r.kedaluwarsa);
             return r;
         }
