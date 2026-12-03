@@ -2375,6 +2375,7 @@ if(matchMedia('(hover:hover) and (pointer:fine)').matches&&!matchMedia('(prefers
 }
 })();
 </script>
+<script src="gp-config.js"></script>
 <script id="u1-gpdata">
 /* GP-SYNC:BEGIN */
 window.GPData = window.GPData || (function () {
@@ -2701,6 +2702,30 @@ window.GPData = window.GPData || (function () {
     // dokumen kunci: posyandu, warga, kunjungan, foto, konten, setting, akun, usulan, konfirmasi, log
     return {v: 2, get, set, watch, log, sync: SY};
 })();
+/* Foto (B5): kontrak GPFoto.uploadFoto(rekam, blob) dari web Kader. Foto dikompres ulang (muat satu permintaan Apps Script, ±500 KB),
+   dikirim base64 ke aksi 'foto.unggah' (Drive, privat) dan mengembalikan {fileId, nama, folder}. */
+window.GPFoto = window.GPFoto || {};
+window.GPFoto.siap = function () { try { return !!(GPData.sync && GPData.sync.siap()); } catch (e) { return false; } };
+window.GPFoto.uploadFoto = async function (rekam, blob) {
+    if (!window.GPFoto.siap()) throw new Error('Belum tersambung ke server.');
+    const MAKS = 500000, TIPE = {'image/jpeg': 1, 'image/png': 1, 'image/webp': 1};
+    let b = blob;
+    if (!(b && b.size <= MAKS && TIPE[b.type])) {
+        const bm = await createImageBitmap(blob); let sisi = 1600, q = 0.8; b = null;
+        for (let i = 0; i < 7 && !b; i++) {
+            const sc = Math.min(1, sisi / Math.max(bm.width, bm.height)), c = document.createElement('canvas'); c.width = Math.max(1, Math.round(bm.width * sc)); c.height = Math.max(1, Math.round(bm.height * sc));
+            c.getContext('2d').drawImage(bm, 0, 0, c.width, c.height);
+            const x = await new Promise(r => c.toBlob(r, 'image/jpeg', q)); c.width = c.height = 0;
+            if (x && x.size <= MAKS) b = x; else { sisi = Math.round(sisi * 0.8); q = Math.max(0.5, q - 0.06); }
+        }
+        try { bm.close && bm.close(); } catch (e) {}
+        if (!b) throw new Error('Foto terlalu besar untuk dikirim.');
+    }
+    const data = await new Promise((ok, no) => { const fr = new FileReader(); fr.onload = () => ok(String(fr.result).split(',')[1] || ''); fr.onerror = () => no(new Error('Gagal membaca foto.')); fr.readAsDataURL(b); });
+    const r = await GPData.sync.panggil('foto.unggah', {id: rekam.id, tgl: rekam.tgl, posyandu: rekam.posyandu, tipe: b.type, data});
+    if (!r || !r.ok) throw new Error((r && r.pesan) || 'Gagal mengunggah foto.');
+    return r;
+};
 /* GP-SYNC:END */
 </script>
 <script id="v8-js">
@@ -2794,6 +2819,27 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape')closeDocLightbox();}
     const $ = id => document.getElementById(id);
     const esc = s => String(s == null ? '' : s).replace(/[&<>"'`]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;','`':'&#96;'}[c]));
     const arr = k => { const d = GPData.get(k, []); return Array.isArray(d) ? d : []; };
+    /* ---------- B4: ringkasan publik dari server ----------
+       Bila alamat server ada (gp-config.js), Utama TIDAK membaca data mentah: ia mengambil ringkasan angka dari server (aksi 'publik',
+       tanpa login, tanpa nama/KK/ID). Salinan terakhir disimpan di perangkat supaya kunjungan berikutnya langsung tampil, lalu disegarkan. */
+    let PUB = null;
+    const PUB_KEY = 'gp:publik:v1';
+    const urlSrv = () => { const u = window.GP_SERVER_URL; return typeof u === 'string' && /^https:\/\/[^\s"'<>]+$/.test(u) ? u : ''; };
+    const pubSah = o => !!(o && o.ok === true && Array.isArray(o.bln) && o.bln.length === 12 && Array.isArray(o.ada) && o.hadir && o.rk && o.konten && o.grafik);
+    function pubMuat() { try { const o = JSON.parse(localStorage.getItem(PUB_KEY) || 'null'); return pubSah(o) ? o : null; } catch (e) { return null; } }
+    async function pubAmbil() {
+        const u = urlSrv(); if (!u) return false;
+        const ac = typeof AbortController === 'function' ? new AbortController() : null, to = setTimeout(() => { try { ac && ac.abort(); } catch (e) {} }, 25000);
+        try {
+            const r = await fetch(u, {method: 'POST', headers: {'Content-Type': 'text/plain;charset=utf-8'}, body: JSON.stringify({aksi: 'publik'}), signal: ac ? ac.signal : undefined});
+            const o = await r.json();
+            if (!pubSah(o)) return false;
+            PUB = o; try { localStorage.setItem(PUB_KEY, JSON.stringify(o)); } catch (e) {}
+            return true;
+        } catch (e) { return false; } finally { clearTimeout(to); }
+    }
+    const kontenSumber = () => PUB ? PUB.konten : (GPData.get('konten', {}) || {});
+    const pengaturanGrafik = () => PUB ? PUB.grafik : (GPData.get('setting.grafik', null) || (GPData.get('setting', {}) || {}).grafik || {});   // Admin menyimpan di 'setting.grafik'
     const norm = s => String(s || '').trim().toLowerCase().replace(/\s+/g, ' ');
     const BLN = ['JAN','FEB','MAR','APR','MEI','JUN','JUL','AGU','SEP','OKT','NOV','DES'];
     const BLN3 = ['Jan','Feb','Mar','Apr','Mei','Jun','Jul','Agu','Sep','Okt','Nov','Des'];
@@ -2804,6 +2850,7 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape')closeDocLightbox();}
     const aktif = a => (Array.isArray(a) ? a : []).filter(x => x && typeof x === 'object' && x.aktif !== false);
     const tglP = t => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(t || ''); return m && +m[2] >= 1 && +m[2] <= 12 ? {y: +m[1], m: +m[2], d: +m[3], k: m[1] + '-' + m[2] + '-' + m[3]} : null; };
     function daftarPos() {
+        if (PUB && PUB.pos && PUB.pos.length) return PUB.pos;
         const d = GPData.get('posyandu', []);
         const n = (Array.isArray(d) ? d : []).map(x => typeof x === 'string' ? x : (x && (x.nama || x.name))).filter(Boolean);
         return n.length ? n : POS_BAWAAN;
@@ -2827,8 +2874,29 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape')closeDocLightbox();}
     function grupKat(k) { k = String(k || '').toLowerCase(); if (/balita/.test(k)) return 'balita'; if (/remaja/.test(k)) return 'remaja'; if (/hamil|menyusui/.test(k)) return 'bumil'; if (/produktif/.test(k)) return 'produktif'; if (/lansia/.test(k)) return 'lansia'; return 'lain'; }
 
     /* ---------- jadwal + pengumuman dari Admin (konten) ---------- */
+    /* ---------- B5: galeri dokumentasi dari foto yang dipilih Admin (konten.dokumentasi) ----------
+       Foto ada di Drive (privat) dan hanya yang dipilih Admin dibuka lewat tautan. Bila belum ada pilihan, galeri bawaan tetap tampil. */
+    const ID_FOTO = /^[A-Za-z0-9_-]{10,100}$/, TONE_DOK = ['green', 'amber', 'rose', 'sky', 'violet', 'pink'];
+    let DOKX = [], DOK_BAWAAN = null;
+    const fotoUrl = (id, w) => 'https://lh3.googleusercontent.com/d/' + id + '=w' + w;
+    function renderDok(kon) {
+        const grid = $('doc-grid'); if (!grid) return;
+        if (DOK_BAWAAN === null) DOK_BAWAAN = grid.innerHTML;
+        DOKX = aktif(kon.dokumentasi).filter(x => typeof x.fileId === 'string' && ID_FOTO.test(x.fileId)).slice(0, 60);
+        if (!DOKX.length) { if (grid.dataset.dok === 'x') { grid.innerHTML = DOK_BAWAAN; grid.dataset.dok = ''; } return; }
+        grid.dataset.dok = 'x';
+        grid.innerHTML = DOKX.map((d, i) => `<button type="button" class="doc-card tone-${TONE_DOK[i % TONE_DOK.length]}" onclick="openDocLightboxX(${i})" aria-label="Perbesar foto: ${esc(d.judul || 'Dokumentasi')}">
+ <div class="doc-img"><img src="${fotoUrl(d.fileId, 800)}" alt="${esc(d.judul || 'Dokumentasi')}" loading="lazy" referrerpolicy="no-referrer" onerror="this.onerror=null;var c=this.closest('.doc-card');if(c)c.style.display='none'">${d.pos ? '<span class="v8-chip">' + esc(d.pos) + '</span>' : ''}<span class="doc-zoom"><i class="fa-solid fa-expand"></i></span></div>
+ <div class="doc-cap"><h4>${esc(d.judul || 'Dokumentasi')}</h4>${d.ket ? '<p>' + esc(d.ket) + '</p>' : ''}</div></button>`).join('');
+    }
+    window.openDocLightboxX = function (i) {
+        const d = DOKX[i], lb = $('v8-lightbox'); if (!d || !lb) return;
+        const im = $('v8-lb-img'); im.onerror = null; im.src = fotoUrl(d.fileId, 1280); im.alt = d.judul || 'Dokumentasi';
+        $('v8-lb-chip').textContent = d.pos || ''; $('v8-lb-title').textContent = d.judul || ''; $('v8-lb-desc').textContent = d.ket || '';
+        lb.className = lb.className.replace(/\bhidden\b/, 'flex'); document.documentElement.classList.add('v7-lock');
+    };
     function renderKonten() {
-        const kon = GPData.get('konten', {}) || {};
+        const kon = kontenSumber();
         const now = new Date(), bulanIni = mKey(now);
         const ini = x => { const t = tglP(x.tgl); return t && t.k.slice(0, 7) === bulanIni; };
         const urut = (a, b) => ((a.tgl || '') + (a.jam || '')) < ((b.tgl || '') + (b.jam || '')) ? -1 : 1;
@@ -2843,6 +2911,7 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape')closeDocLightbox();}
             return `<article class="evt-card ${i % 2 ? 'b' : ''} tone-${nada(a.pos)}"><div class="evt-ic"><i class="fa-solid fa-star"></i></div>
  <div class="min-w-0 flex-1"><span class="evt-badge"><i class="fa-solid fa-star"></i>Acara Khusus</span><h5>${esc(a.acara || 'Acara Khusus')}</h5>${a.desk ? '<p>' + esc(a.desk) + '</p>' : ''}
  <div class="evt-meta"><span class="evt-pill"><i class="fa-regular fa-calendar mr-1"></i>${t.d} ${BLN[t.m - 1]}</span><span class="evt-pill"><i class="fa-regular fa-clock mr-1"></i>${esc(a.jam || '-')}</span><span class="evt-pill"><i class="fa-solid fa-location-dot mr-1"></i>${esc(a.tmp || '-')}</span>${a.pos && String(a.pos).indexOf('Acara') !== 0 ? '<span class="evt-pill pn">' + esc(a.pos) + '</span>' : ''}</div></div></article>`; }).join('') || kosong('Belum ada acara khusus yang dijadwalkan Admin.');
+        try { renderDok(kon); } catch (e) { console.error(e); }
         // Pengumuman: paling atas di Info & Penyuluhan, Penting lebih kuat
         const box = $('info-penyuluhan'), grid = box && box.querySelector('.grid');
         if (!grid) return;
@@ -2868,7 +2937,7 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape')closeDocLightbox();}
     }
 
     /* ---------- grafik kehadiran dari kunjungan (jumlah orang per bulan; aturan sama dengan K6) ---------- */
-    const adaData = () => arr('kunjungan').some(r => r && r.tgl && tglP(r.tgl));
+    const adaData = () => PUB ? PUB.ada.some(Boolean) : arr('kunjungan').some(r => r && r.tgl && tglP(r.tgl));
     const lastDay = key => { const [y, m] = key.split('-').map(Number); return key + '-' + p2(new Date(y, m, 0).getDate()); };
     function bulan12() { const n = new Date(), o = []; for (let i = 11; i >= 0; i--) { const d = new Date(n.getFullYear(), n.getMonth() - i, 1); o.push({key: mKey(d), l: BLN3[d.getMonth()] + ' ' + d.getFullYear()}); } return o; }
     function chartAda() { try { return (typeof kehadiranChart !== 'undefined' && kehadiranChart) ? kehadiranChart : null; } catch (e) { return null; } }
@@ -2884,7 +2953,7 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape')closeDocLightbox();}
     function catatan(teks) {
         let n = $('u1-kh-note');
         if (!n) { const e = $('chart-empty'); if (!e || !e.parentElement) return; n = document.createElement('p'); n.id = 'u1-kh-note'; n.className = 'text-center text-[11px] text-earth-brown font-medium'; e.parentElement.insertAdjacentElement('afterend', n); }
-        n.textContent = teks;
+        n.textContent = teks + (PUB && PUB.dibuat ? ' Data diperbarui ' + new Date(PUB.dibuat).toLocaleString('id-ID', {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'}) + '.' : '');
     }
     function basis(S, pid, sas) {
         if (S.dasar === 'target') {
@@ -2893,6 +2962,7 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape')closeDocLightbox();}
             if (pid !== 'semua') return +t[pid] > 0 ? +t[pid] : null;
             const v = daftarPos().map(n => +t[n]).filter(x => x > 0); return v.length ? v.reduce((a, b) => a + b, 0) : null;
         }
+        if (PUB) { const o = (PUB.dasar[pid] || {})[sas]; return o > 0 ? o : null; }
         const now = new Date(); let n = 0;
         arr('warga').forEach(w => { if (!w || w.arsip || (pid !== 'semua' && w.posyandu !== pid)) return; (w.anggota || []).forEach(m => { if (m && !m.arsip && (sas === 'semua' || grupKat(katAnggota(m, now)) === sas)) n++; }); });
         return n > 0 ? n : null;
@@ -2907,11 +2977,17 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape')closeDocLightbox();}
         if (dari > sampai) { if (src === 'dari') sampai = dari; else dari = sampai; }
         $('filter-dari').value = dari; $('filter-sampai').value = sampai;
         const sas = $('filter-sasaran').value, pid = $('filter-posyandu').value;
-        const kunj = arr('kunjungan').filter(r => r && r.tgl && tglP(r.tgl) && r.hadir !== false), ada = new Set(kunj.map(r => String(r.tgl).slice(0, 7))), cnt = {};
-        kunj.forEach(r => { if ((sas !== 'semua' && grupKat(r.kategori) !== sas) || (pid !== 'semua' && r.posyandu !== pid)) return; const mk = String(r.tgl).slice(0, 7); (cnt[mk] = cnt[mk] || new Set()).add(r.kk + '|' + (r.aid || r.anggotaId || r.nama)); });
-        const S = (GPData.get('setting', {}) || {}).grafik || {}; let persen = !!S.persen, dasar = null;
+        let nBulan;      // jumlah orang hadir pada satu bulan (null = bulan tanpa data)
+        if (PUB) {
+            nBulan = key => { const i = PUB.bln.indexOf(key); if (i < 0 || !PUB.ada[i]) return null; const a = (PUB.hadir[pid] || {})[sas]; return a && a[i] > 0 ? a[i] : 0; };
+        } else {
+            const kunj = arr('kunjungan').filter(r => r && r.tgl && tglP(r.tgl) && r.hadir !== false), ada = new Set(kunj.map(r => String(r.tgl).slice(0, 7))), cnt = {};
+            kunj.forEach(r => { if ((sas !== 'semua' && grupKat(r.kategori) !== sas) || (pid !== 'semua' && r.posyandu !== pid)) return; const mk = String(r.tgl).slice(0, 7); (cnt[mk] = cnt[mk] || new Set()).add(r.kk + '|' + (r.aid || r.anggotaId || r.nama)); });
+            nBulan = key => ada.has(key) ? (cnt[key] || new Set()).size : null;
+        }
+        const S = pengaturanGrafik(); let persen = !!S.persen, dasar = null;
         if (persen) { dasar = basis(S, pid, sas); if (dasar === null) persen = false; }
-        const rows = ms.filter(m => lastDay(m.key) >= dari && m.key + '-01' <= sampai).map(m => ({l: m.l + (m.key === curKey ? '*' : ''), v: ada.has(m.key) ? (persen ? Math.round((cnt[m.key] || new Set()).size / dasar * 100) : (cnt[m.key] || new Set()).size) : null}));
+        const rows = ms.filter(m => lastDay(m.key) >= dari && m.key + '-01' <= sampai).map(m => { const c = nBulan(m.key); return {l: m.l + (m.key === curKey ? '*' : ''), v: c === null ? null : (persen ? Math.round(c / dasar * 100) : c)}; });
         const w = idxPos(pid) >= 0 ? warna(pid) : '#1E4620', ch = chartAda();
         modeChart(persen);
         if (ch) {
@@ -2956,25 +3032,28 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape')closeDocLightbox();}
         const per = +($('u1-rk-per') || {value: 3}).value, now = new Date();
         let awal = '';
         if (per > 0) { const d = new Date(now.getFullYear(), now.getMonth() - (per - 1), 1); awal = mKey(d) + '-01'; }
+        let L = [], n = 0, c = {};
+        if (PUB) { const R = PUB.rk[String(per)] || {n: 0, c: {}}; n = R.n; c = R.c || {}; } else {
         const orang = {}, idNama = {};
         // satu orang = aid; riwayat tanpa aid ikut aid yang namanya sama (bila hanya satu)
         arr('kunjungan').forEach(r => { if (!r || !r.aid) return; const n = r.kk + '|' + norm(r.nama); idNama[n] = n in idNama && idNama[n] !== r.aid ? '' : r.aid; });
         arr('kunjungan').forEach(r => { if (!r || !tglP(r.tgl) || r.hadir === false || (awal && r.tgl < awal)) return;
             const a = r.aid || idNama[r.kk + '|' + norm(r.nama)], k = a ? r.kk + '|#' + a : r.kk + '|' + norm(r.nama), o = orang[k];
             if (!o || String(r.tgl) + String(r.waktu || '') > String(o.tgl) + String(o.waktu || '')) orang[k] = r; });
-        const L = Object.keys(orang).map(k => orang[k]), n = L.length;
+        L = Object.keys(orang).map(k => orang[k]); n = L.length;
+        L.forEach(r => (Array.isArray(r.flags) ? [...new Set(r.flags)] : []).forEach(f => { c[f] = (c[f] || 0) + 1; }));
+        }
         if (!n) { grid.innerHTML = kosong('Belum ada data pemeriksaan pada periode ini.'); grid.className = 'block'; note.textContent = ''; return; }
         grid.className = 'grid grid-cols-2 md:grid-cols-3 gap-2.5 sm:gap-3';
-        const c = {}; L.forEach(r => (Array.isArray(r.flags) ? [...new Set(r.flags)] : []).forEach(f => { c[f] = (c[f] || 0) + 1; }));
-        // privasi: angka 1 atau 2 di halaman publik disamarkan
-        const samar = v => v > 0 && v < 3 ? '&lt; 3' : v;
+        // privasi: angka 1 atau 2 di halaman publik disamarkan (dari server: -1)
+        const samar = v => (v === -1 || (v > 0 && v < 3)) ? '&lt; 3' : v;
         grid.innerHTML = '<div class="v8-stat"><span>Orang diperiksa</span><b>' + samar(n) + '</b></div>' + TEMUAN.map(([k, l]) => '<div class="v8-stat"><span>' + esc(l) + '</span><b>' + samar(c[k] || 0) + '</b></div>').join('');
         note.textContent = 'Dihitung dari pemeriksaan terakhir tiap orang pada periode ini. Satu orang bisa memiliki lebih dari satu temuan. Temuan bersifat skrining awal, bukan diagnosis. Angka 1 atau 2 ditulis "< 3" untuk menjaga privasi warga.';
     }
 
     /* ---------- jawaban jadwal untuk chatbot: hanya dari jadwal Admin (konten), tanpa tanggal karangan ---------- */
     function jawabJadwal(tanya) {
-        const kon = GPData.get('konten', {}) || {}, d = new Date(), kini = d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate());
+        const kon = kontenSumber(), d = new Date(), kini = d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate());
         const HARI = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'], BL = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
         const depan = L => (Array.isArray(L) ? L : []).filter(x => x && x.aktif !== false && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(x.tgl || '') && x.tgl >= kini)
             .sort((a, b) => (a.tgl + (a.jam || '')) < (b.tgl + (b.jam || '')) ? -1 : 1);
@@ -2993,9 +3072,18 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape')closeDocLightbox();}
         return t + '<br><br>' + (rutin.length || khusus.length ? 'Pastikan memilih posyandu Anda sendiri. ' : '') + 'Untuk memastikan, tanyakan kepada Kader.';
     }
 
-    window.U1 = {grafik, resetGrafik, ringkasan, renderKonten, isiFilter, jawabJadwal, versi: 2};
+    window.U1 = {grafik, resetGrafik, ringkasan, renderKonten, isiFilter, jawabJadwal, versi: 3, _pub: () => PUB};
     const segarKonten = () => { try { isiFilter(); renderKonten(); grafik(); ringkasan(); } catch (e) { console.error(e); } };
-    const mulai = () => { segarKonten(); };
+    const mulai = () => {
+        if (urlSrv()) { PUB = pubMuat(); }                                   // tampil cepat dari salinan terakhir
+        segarKonten();
+        if (urlSrv()) {
+            const muat = () => pubAmbil().then(ok => { if (ok) segarKonten(); });
+            muat();
+            setInterval(() => { if (!document.hidden) muat(); }, 10 * 60000);
+            document.addEventListener('visibilitychange', () => { if (!document.hidden && (!PUB || Date.now() - Date.parse(PUB.dibuat) > 5 * 60000)) muat(); });
+        }
+    };
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mulai); else mulai();
     GPData.watch('konten', () => { try { renderKonten(); } catch (e) { console.error(e); } });
     GPData.watch('posyandu', segarKonten);
